@@ -1,1 +1,1 @@
-{"root":["./src/App.tsx","./src/main.tsx","./src/db/database.ts","./src/services/gistSync.ts"],"version":"5.9.3"}
+{"root":["./src/App.tsx","./src/main.tsx","./src/components/MermaidDiagram.tsx","./src/data/curriculum.ts","./src/data/templatesAndGlossary.ts","./src/db/database.ts","./src/services/gistSync.ts","./src/types/academy.ts"],"version":"5.9.3"}
