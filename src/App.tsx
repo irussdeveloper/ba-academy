@@ -3,19 +3,22 @@ import { useLiveQuery } from 'dexie-react-hooks';
 import {
   BookOpen, Briefcase, Clock, Cloud, CloudOff, Database, Flame,
   LayoutDashboard, Lock, LogOut, Moon, RefreshCw, Search,
-  Sun, Target, User, CheckCircle2, Settings, Bookmark, Wrench
+  Sun, Target, User, Settings, Bookmark, Wrench, Download
 } from 'lucide-react';
 import { db, hashPassword } from './db/database';
-import { pullSyncFromGitHubGist, pushSyncToGitHubGist } from './services/gistSync';
+import { exportUserSnapshot, pullSyncFromGitHubGist, pushSyncToGitHubGist } from './services/gistSync';
 import CurriculumView from './components/CurriculumView';
 import SqlPlaygroundView from './components/SqlPlaygroundView';
 import TechSkillsView from './components/TechSkillsView';
 import PracticeView from './components/PracticeView';
+import AcumenAndAiView from './components/AcumenAndAiView';
+import ReportsAndBadges from './components/ReportsAndBadges';
 import { BA_LESSONS } from './data/curriculum';
 import { BA_GLOSSARY, BA_TEMPLATES } from './data/templatesAndGlossary';
 import { SQL_CHALLENGES } from './data/sqlLabData';
 import { TECH_MODULES } from './data/techModules';
 import { FLASHCARDS, QUIZ_QUESTIONS } from './data/assessmentsData';
+import { ACUMEN_TOPICS } from './data/acumenData';
 
 type Tab = 'dashboard' | 'curriculum' | 'sql' | 'tech' | 'quiz' | 'acumen' | 'settings';
 
@@ -51,6 +54,8 @@ export default function App() {
 
   const [syncToken, setSyncToken] = useState('');
   const [syncGistId, setSyncGistId] = useState('');
+  const [aiKeyInput, setAiKeyInput] = useState('');
+  const [goalInput, setGoalInput] = useState(45);
   const [syncStatus, setSyncStatus] = useState('');
   const [syncLoading, setSyncLoading] = useState(false);
 
@@ -104,6 +109,8 @@ export default function App() {
     if (user) {
       setSyncToken(user.githubSyncToken ?? '');
       setSyncGistId(user.githubGistId ?? '');
+      setAiKeyInput(user.aiApiKey ?? '');
+      setGoalInput(user.dailyGoalMinutes ?? 45);
     }
   }, [user]);
 
@@ -136,9 +143,7 @@ export default function App() {
     const today = new Date().toISOString().split('T')[0];
     const existing = await db.dailyActivity.where({ userId, date: today }).first();
     if (existing?.id) {
-      await db.dailyActivity.update(existing.id, {
-        minutesStudied: existing.minutesStudied + 1,
-      });
+      await db.dailyActivity.update(existing.id, { minutesStudied: existing.minutesStudied + 1 });
     } else {
       await db.dailyActivity.add({
         userId,
@@ -196,9 +201,28 @@ export default function App() {
 
   async function toggleTheme() {
     if (!user?.id) return;
+    await db.users.update(user.id, { theme: user.theme === 'dark' ? 'light' : 'dark' });
+  }
+
+  async function savePreferences() {
+    if (!user?.id) return;
     await db.users.update(user.id, {
-      theme: user.theme === 'dark' ? 'light' : 'dark',
+      aiApiKey: aiKeyInput.trim(),
+      dailyGoalMinutes: Math.max(10, Math.min(240, Number(goalInput) || 45)),
     });
+    setSyncStatus('Preferences & AI key saved locally!');
+  }
+
+  async function downloadJsonBackup() {
+    if (!user?.id) return;
+    const snap = await exportUserSnapshot(user.id);
+    const blob = new Blob([JSON.stringify(snap, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `ba-academy-backup-${new Date().toISOString().split('T')[0]}.json`;
+    a.click();
+    URL.revokeObjectURL(url);
   }
 
   async function handlePushSync() {
@@ -245,10 +269,13 @@ export default function App() {
   const todayMinutes = activities.find((a) => a.date === todayStr)?.minutesStudied ?? 0;
 
   const coreDoneIds = new Set(
-    lessonProgress.filter((p) => p.completed && p.moduleId !== 'tech-skills').map((p) => p.lessonId)
+    lessonProgress.filter((p) => p.completed && p.moduleId !== 'tech-skills' && p.moduleId !== 'acumen').map((p) => p.lessonId)
   );
   const techDoneIds = new Set(
     lessonProgress.filter((p) => p.completed && p.moduleId === 'tech-skills').map((p) => p.lessonId)
+  );
+  const acumenDoneIds = new Set(
+    lessonProgress.filter((p) => p.completed && p.moduleId === 'acumen').map((p) => p.lessonId)
   );
   const sqlSolvedCount = new Set(sqlSubmissions.filter((s) => s.passed).map((s) => s.challengeId)).size;
   const quizAccuracy = quizAttempts.length
@@ -263,14 +290,15 @@ export default function App() {
     }).length;
   }, [flashcardReviews, todayStr]);
 
-  // Overall Job-Readiness Score (weighted across Core 35%, Tech 25%, SQL 25%, Quiz Accuracy 15%)
+  // Overall Job-Readiness Score across all 5 Academy pillars
   const jobReadinessScore = useMemo(() => {
-    const corePct = (coreDoneIds.size / BA_LESSONS.length) * 35;
-    const techPct = (techDoneIds.size / TECH_MODULES.length) * 25;
-    const sqlPct = (sqlSolvedCount / SQL_CHALLENGES.length) * 25;
+    const corePct = (coreDoneIds.size / BA_LESSONS.length) * 30;
+    const techPct = (techDoneIds.size / TECH_MODULES.length) * 20;
+    const sqlPct = (sqlSolvedCount / SQL_CHALLENGES.length) * 20;
+    const acumenPct = (acumenDoneIds.size / ACUMEN_TOPICS.length) * 15;
     const quizPct = (quizAccuracy / 100) * 15;
-    return Math.round(corePct + techPct + sqlPct + quizPct);
-  }, [coreDoneIds.size, techDoneIds.size, sqlSolvedCount, quizAccuracy]);
+    return Math.round(corePct + techPct + sqlPct + acumenPct + quizPct);
+  }, [coreDoneIds.size, techDoneIds.size, sqlSolvedCount, acumenDoneIds.size, quizAccuracy]);
 
   const nextRecommendedLesson = useMemo(
     () => BA_LESSONS.find((l) => !coreDoneIds.has(l.id)) ?? BA_LESSONS[0],
@@ -326,6 +354,10 @@ export default function App() {
       (x) => !q || x.topicName.toLowerCase().includes(q) || x.question.toLowerCase().includes(q)
     ).map((x) => ({ targetTab: 'quiz' as Tab, subTab: 'lessons' as const, id: x.id, label: `Practice (${x.topicName}): ${x.question}` }));
 
+    const acumen = ACUMEN_TOPICS.filter(
+      (a) => !q || a.title.toLowerCase().includes(q) || a.pillar.toLowerCase().includes(q)
+    ).map((a) => ({ targetTab: 'acumen' as Tab, subTab: 'lessons' as const, id: a.id, label: `Acumen: ${a.title}` }));
+
     const templates = BA_TEMPLATES.filter(
       (t) => !q || t.title.toLowerCase().includes(q) || t.code.toLowerCase().includes(q)
     ).map((t) => ({ targetTab: 'curriculum' as Tab, subTab: 'templates' as const, id: t.id, label: `Template (${t.code}): ${t.title}` }));
@@ -334,7 +366,7 @@ export default function App() {
       (g) => !q || g.term.toLowerCase().includes(q)
     ).map((g) => ({ targetTab: 'curriculum' as Tab, subTab: 'library' as const, id: g.id, label: `Glossary: ${g.term}` }));
 
-    return [...lessons, ...tech, ...sql, ...quiz, ...templates, ...glossary].slice(0, 14);
+    return [...lessons, ...tech, ...sql, ...acumen, ...quiz, ...templates, ...glossary].slice(0, 14);
   }, [searchQuery]);
 
   if (!sessionUserId || !user) {
@@ -432,7 +464,7 @@ export default function App() {
     { id: 'sql', label: 'SQL Lab', short: 'SQL', icon: <Database className="w-4 h-4" /> },
     { id: 'tech', label: 'Tech Skills', short: 'Tech', icon: <Wrench className="w-4 h-4" /> },
     { id: 'quiz', label: 'Practice & Mock', short: 'Quiz', icon: <Target className="w-4 h-4" /> },
-    { id: 'acumen', label: 'Acumen Lab', short: 'Lab', icon: <Briefcase className="w-4 h-4" /> },
+    { id: 'acumen', label: 'Acumen & AI', short: 'Lab', icon: <Briefcase className="w-4 h-4" /> },
     { id: 'settings', label: 'Sync & Settings', short: 'Sync', icon: <Settings className="w-4 h-4" /> },
   ];
 
@@ -499,7 +531,7 @@ export default function App() {
             <div className="flex flex-wrap items-center gap-2">
               <span className={`inline-flex items-center gap-1.5 text-xs px-2.5 py-1 rounded-full font-medium ${isOnline ? 'bg-royal-soft text-royal' : 'bg-walnut-soft text-walnut'}`}>
                 {isOnline ? <Cloud className="w-3.5 h-3.5" /> : <CloudOff className="w-3.5 h-3.5" />}
-                {isOnline ? 'Online (v4.0)' : 'Offline Mode Active (v4.0)'}
+                {isOnline ? 'Online (v5.0 Full)' : 'Offline Mode (v5.0)'}
               </span>
               <span className="inline-flex items-center gap-1 text-xs px-2.5 py-1 rounded-full bg-walnut-soft text-walnut font-medium">
                 <Flame className="w-3.5 h-3.5" /> {currentStreak}-Day Streak
@@ -547,7 +579,7 @@ export default function App() {
                   <div className="h-full bg-royal rounded-full transition-all" style={{ width: `${jobReadinessScore}%` }} />
                 </div>
                 <div className="text-[11px] text-muted mt-1.5">
-                  Core {coreDoneIds.size}/{BA_LESSONS.length} • Tech {techDoneIds.size}/{TECH_MODULES.length}
+                  {jobReadinessScore >= 80 ? 'Job-Ready Analyst' : jobReadinessScore >= 40 ? 'Intermediate Tier' : 'Foundation Tier'}
                 </div>
               </div>
               <div className="bg-surface border border-border rounded-2xl p-4">
@@ -572,11 +604,23 @@ export default function App() {
               <div className="bg-surface border border-border rounded-2xl p-4">
                 <div className="text-xs text-muted">Revision & Bookmarks</div>
                 <div className="text-2xl font-bold mt-1">{dueFlashcardsCount} due</div>
-                <div className="text-[11px] text-muted mt-2">
-                  {bookmarks.length} saved bookmarks
-                </div>
+                <div className="text-[11px] text-muted mt-2">{bookmarks.length} saved bookmarks</div>
               </div>
             </div>
+
+            <ReportsAndBadges
+              activities={activities}
+              quizAttempts={quizAttempts}
+              coreCompleted={coreDoneIds.size}
+              coreTotal={BA_LESSONS.length}
+              techCompleted={techDoneIds.size}
+              techTotal={TECH_MODULES.length}
+              sqlSolved={sqlSolvedCount}
+              sqlTotal={SQL_CHALLENGES.length}
+              acumenCompleted={acumenDoneIds.size}
+              acumenTotal={ACUMEN_TOPICS.length}
+              streak={currentStreak}
+            />
 
             <div className="grid md:grid-cols-2 gap-4">
               <div className="bg-surface border border-border rounded-2xl p-5 flex flex-col justify-between gap-4">
@@ -598,10 +642,10 @@ export default function App() {
                     Open Lesson →
                   </button>
                   <button
-                    onClick={() => setActiveTab('quiz')}
+                    onClick={() => setActiveTab('acumen')}
                     className="py-2.5 rounded-xl border border-border bg-elevated text-xs font-semibold hover:border-royal"
                   >
-                    Practice Quiz →
+                    Acumen & AI Lab →
                   </button>
                 </div>
               </div>
@@ -611,10 +655,7 @@ export default function App() {
                   <h2 className="font-semibold text-base flex items-center gap-2">
                     <Bookmark className="w-4 h-4 text-walnut" /> Saved Bookmarks
                   </h2>
-                  <button
-                    onClick={() => setActiveTab('sql')}
-                    className="text-xs text-royal font-medium underline"
-                  >
+                  <button onClick={() => setActiveTab('sql')} className="text-xs text-royal font-medium underline">
                     SQL Lab
                   </button>
                 </div>
@@ -700,77 +741,100 @@ export default function App() {
 
         {activeTab === 'quiz' && <PracticeView userId={user.id!} />}
 
-        {activeTab === 'acumen' && (
-          <div className="bg-surface border border-border rounded-2xl p-6 space-y-3">
-            <div className="inline-flex items-center gap-2 text-xs px-3 py-1 rounded-full bg-royal-soft text-royal font-medium">
-              <CheckCircle2 className="w-3.5 h-3.5" /> Phase 4 Live • Final Phase 5 Next
-            </div>
-            <h2 className="font-serif text-xl font-semibold">
-              Business Acumen Lab & Online AI Tutor Coming in Phase 5
-            </h2>
-            <p className="text-sm text-muted">
-              Phase 4 (Assessments, Mock Exam, SM-2 Flashcards, Weak-Area Revision & Interview Prep) is now active! Say <strong>"Start Phase 5"</strong> to finish the university with the full Business Acumen Lab (Unit Economics, Financial Statements, Pricing, Strategy Cases) + Online AI Tutor!
-            </p>
-          </div>
-        )}
+        {activeTab === 'acumen' && <AcumenAndAiView userId={user.id!} aiApiKey={user.aiApiKey} />}
 
         {activeTab === 'settings' && (
-          <div className="bg-surface border border-border rounded-2xl p-5 sm:p-6 space-y-5 max-w-2xl">
-            <div>
-              <h2 className="font-serif text-xl font-semibold">Phone & Laptop Sync (via Private GitHub Gist)</h2>
-              <p className="text-xs text-muted mt-1">
-                Create a GitHub Personal Access Token (Classic) with only the <code>gist</code> checkbox ticked. Paste it here on both your laptop and phone to sync progress anytime.
-              </p>
+          <div className="space-y-5 max-w-2xl">
+            <div className="bg-surface border border-border rounded-2xl p-5 sm:p-6 space-y-4">
+              <h2 className="font-serif text-xl font-semibold">Study Goal & Online AI Tutor Key</h2>
+              <div className="grid sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs text-muted mb-1">Daily Study Goal (minutes)</label>
+                  <input
+                    type="number"
+                    value={goalInput}
+                    onChange={(e) => setGoalInput(Number(e.target.value))}
+                    className="w-full px-3.5 py-2.5 rounded-xl bg-elevated border border-border font-mono text-xs"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs text-muted mb-1">Optional AI Key (OpenAI sk-... or Gemini AIza...)</label>
+                  <input
+                    type="password"
+                    placeholder="sk-... or AIza..."
+                    value={aiKeyInput}
+                    onChange={(e) => setAiKeyInput(e.target.value)}
+                    className="w-full px-3.5 py-2.5 rounded-xl bg-elevated border border-border font-mono text-xs"
+                  />
+                </div>
+              </div>
+              <div className="flex flex-wrap gap-3">
+                <button onClick={savePreferences} className="px-4 py-2 rounded-xl bg-royal text-white text-xs font-semibold">
+                  Save Goal & AI Key
+                </button>
+                <button onClick={downloadJsonBackup} className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl border border-border bg-elevated text-xs font-semibold">
+                  <Download className="w-3.5 h-3.5" /> Export Offline JSON Backup
+                </button>
+              </div>
             </div>
 
-            <div className="space-y-3">
+            <div className="bg-surface border border-border rounded-2xl p-5 sm:p-6 space-y-5">
               <div>
-                <label className="block text-xs text-muted mb-1">GitHub Token (gist scope)</label>
-                <input
-                  type="password"
-                  placeholder="ghp_xxxxxxxxxxxx"
-                  value={syncToken}
-                  onChange={(e) => setSyncToken(e.target.value)}
-                  className="w-full px-3.5 py-2.5 rounded-xl bg-elevated border border-border font-mono text-xs"
-                />
+                <h2 className="font-serif text-xl font-semibold">Phone & Laptop Sync (via Private GitHub Gist)</h2>
+                <p className="text-xs text-muted mt-1">
+                  Create a GitHub Personal Access Token (Classic) with only the <code>gist</code> checkbox ticked. Paste it here on both your laptop and phone to sync progress anytime.
+                </p>
               </div>
-              <div>
-                <label className="block text-xs text-muted mb-1">
-                  Gist ID (leave blank on first push; paste the generated ID on your phone)
-                </label>
-                <input
-                  type="text"
-                  placeholder="e.g., 9f8a7b6c5d4e..."
-                  value={syncGistId}
-                  onChange={(e) => setSyncGistId(e.target.value)}
-                  className="w-full px-3.5 py-2.5 rounded-xl bg-elevated border border-border font-mono text-xs"
-                />
-              </div>
-            </div>
 
-            <div className="flex flex-wrap gap-3">
-              <button
-                disabled={syncLoading}
-                onClick={handlePushSync}
-                className="flex items-center gap-2 px-4 py-2.5 rounded-xl bg-royal text-white text-xs font-semibold disabled:opacity-50"
-              >
-                <RefreshCw className={`w-3.5 h-3.5 ${syncLoading ? 'animate-spin' : ''}`} />
-                Push Backup to GitHub
-              </button>
-              <button
-                disabled={syncLoading}
-                onClick={handlePullSync}
-                className="px-4 py-2.5 rounded-xl border border-border bg-elevated text-xs font-semibold disabled:opacity-50"
-              >
-                Pull Progress from GitHub
-              </button>
-            </div>
-
-            {syncStatus && (
-              <div className="p-3 rounded-xl bg-elevated border border-border text-xs break-all">
-                {syncStatus}
+              <div className="space-y-3">
+                <div>
+                  <label className="block text-xs text-muted mb-1">GitHub Token (gist scope)</label>
+                  <input
+                    type="password"
+                    placeholder="ghp_xxxxxxxxxxxx"
+                    value={syncToken}
+                    onChange={(e) => setSyncToken(e.target.value)}
+                    className="w-full px-3.5 py-2.5 rounded-xl bg-elevated border border-border font-mono text-xs"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs text-muted mb-1">
+                    Gist ID (leave blank on first push; paste the generated ID on your phone)
+                  </label>
+                  <input
+                    type="text"
+                    placeholder="e.g., 9f8a7b6c5d4e..."
+                    value={syncGistId}
+                    onChange={(e) => setSyncGistId(e.target.value)}
+                    className="w-full px-3.5 py-2.5 rounded-xl bg-elevated border border-border font-mono text-xs"
+                  />
+                </div>
               </div>
-            )}
+
+              <div className="flex flex-wrap gap-3">
+                <button
+                  disabled={syncLoading}
+                  onClick={handlePushSync}
+                  className="flex items-center gap-2 px-4 py-2.5 rounded-xl bg-royal text-white text-xs font-semibold disabled:opacity-50"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${syncLoading ? 'animate-spin' : ''}`} />
+                  Push Backup to GitHub
+                </button>
+                <button
+                  disabled={syncLoading}
+                  onClick={handlePullSync}
+                  className="px-4 py-2.5 rounded-xl border border-border bg-elevated text-xs font-semibold disabled:opacity-50"
+                >
+                  Pull Progress from GitHub
+                </button>
+              </div>
+
+              {syncStatus && (
+                <div className="p-3 rounded-xl bg-elevated border border-border text-xs break-all">
+                  {syncStatus}
+                </div>
+              )}
+            </div>
           </div>
         )}
       </main>
@@ -801,7 +865,7 @@ export default function App() {
           >
             <input
               autoFocus
-              placeholder="Search lessons, SQL, practice questions, templates..."
+              placeholder="Search lessons, SQL, Acumen, practice, templates..."
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
               className="w-full px-3.5 py-2.5 rounded-xl bg-elevated border border-border text-sm focus:outline-none focus:border-royal"
