@@ -3,15 +3,19 @@ import { useLiveQuery } from 'dexie-react-hooks';
 import {
   BookOpen, Briefcase, Clock, Cloud, CloudOff, Database, Flame,
   LayoutDashboard, Lock, LogOut, Moon, RefreshCw, Search,
-  Sun, Target, User, CheckCircle2, Settings, Bookmark
+  Sun, Target, User, CheckCircle2, Settings, Bookmark, Wrench
 } from 'lucide-react';
 import { db, hashPassword } from './db/database';
 import { pullSyncFromGitHubGist, pushSyncToGitHubGist } from './services/gistSync';
 import CurriculumView from './components/CurriculumView';
+import SqlPlaygroundView from './components/SqlPlaygroundView';
+import TechSkillsView from './components/TechSkillsView';
 import { BA_LESSONS } from './data/curriculum';
 import { BA_GLOSSARY, BA_TEMPLATES } from './data/templatesAndGlossary';
+import { SQL_CHALLENGES } from './data/sqlLabData';
+import { TECH_MODULES } from './data/techModules';
 
-type Tab = 'dashboard' | 'curriculum' | 'sql' | 'quiz' | 'acumen' | 'settings';
+type Tab = 'dashboard' | 'curriculum' | 'sql' | 'tech' | 'quiz' | 'acumen' | 'settings';
 
 export default function App() {
   const [sessionUserId, setSessionUserId] = useState<number | null>(() => {
@@ -55,6 +59,11 @@ export default function App() {
 
   const lessonProgress = useLiveQuery(
     () => (user?.id ? db.lessonProgress.where({ userId: user.id }).toArray() : []),
+    [user?.id]
+  ) ?? [];
+
+  const sqlSubmissions = useLiveQuery(
+    () => (user?.id ? db.sqlSubmissions.where({ userId: user.id }).toArray() : []),
     [user?.id]
   ) ?? [];
 
@@ -222,12 +231,22 @@ export default function App() {
 
   const todayStr = new Date().toISOString().split('T')[0];
   const todayMinutes = activities.find((a) => a.date === todayStr)?.minutesStudied ?? 0;
-  const completedLessonsCount = lessonProgress.filter((p) => p.completed).length;
-  const syllabusPct = Math.round((completedLessonsCount / BA_LESSONS.length) * 100);
-  const nextRecommendedLesson = useMemo(() => {
-    const done = new Set(lessonProgress.filter((p) => p.completed).map((p) => p.lessonId));
-    return BA_LESSONS.find((l) => !done.has(l.id)) ?? BA_LESSONS[0];
-  }, [lessonProgress]);
+
+  const coreDoneIds = new Set(
+    lessonProgress.filter((p) => p.completed && p.moduleId !== 'tech-skills').map((p) => p.lessonId)
+  );
+  const techDoneIds = new Set(
+    lessonProgress.filter((p) => p.completed && p.moduleId === 'tech-skills').map((p) => p.lessonId)
+  );
+  const sqlSolvedCount = new Set(sqlSubmissions.filter((s) => s.passed).map((s) => s.challengeId)).size;
+  const sqlAccuracy = sqlSubmissions.length
+    ? Math.round((sqlSubmissions.filter((s) => s.passed).length / sqlSubmissions.length) * 100)
+    : 0;
+
+  const nextRecommendedLesson = useMemo(
+    () => BA_LESSONS.find((l) => !coreDoneIds.has(l.id)) ?? BA_LESSONS[0],
+    [lessonProgress]
+  );
 
   const heatmapDays = useMemo(() => {
     const map = new Map(activities.map((a) => [a.date, a.minutesStudied]));
@@ -264,17 +283,25 @@ export default function App() {
     const q = searchQuery.trim().toLowerCase();
     const lessons = BA_LESSONS.filter(
       (l) => !q || l.title.toLowerCase().includes(q) || l.moduleName.toLowerCase().includes(q)
-    ).map((l) => ({ type: 'lesson' as const, id: l.id, label: `Lesson: ${l.title}` }));
+    ).map((l) => ({ targetTab: 'curriculum' as Tab, subTab: 'lessons' as const, id: l.id, label: `Lesson: ${l.title}` }));
+
+    const tech = TECH_MODULES.filter(
+      (m) => !q || m.toolName.toLowerCase().includes(q) || m.title.toLowerCase().includes(q)
+    ).map((m) => ({ targetTab: 'tech' as Tab, subTab: 'lessons' as const, id: m.id, label: `Tech (${m.toolName}): ${m.title}` }));
+
+    const sql = SQL_CHALLENGES.filter(
+      (c) => !q || c.title.toLowerCase().includes(q) || c.topic.toLowerCase().includes(q)
+    ).map((c) => ({ targetTab: 'sql' as Tab, subTab: 'lessons' as const, id: c.id, label: `SQL: ${c.title}` }));
 
     const templates = BA_TEMPLATES.filter(
       (t) => !q || t.title.toLowerCase().includes(q) || t.code.toLowerCase().includes(q)
-    ).map((t) => ({ type: 'template' as const, id: t.id, label: `Template (${t.code}): ${t.title}` }));
+    ).map((t) => ({ targetTab: 'curriculum' as Tab, subTab: 'templates' as const, id: t.id, label: `Template (${t.code}): ${t.title}` }));
 
     const glossary = BA_GLOSSARY.filter(
       (g) => !q || g.term.toLowerCase().includes(q)
-    ).map((g) => ({ type: 'glossary' as const, id: g.id, label: `Glossary: ${g.term}` }));
+    ).map((g) => ({ targetTab: 'curriculum' as Tab, subTab: 'library' as const, id: g.id, label: `Glossary: ${g.term}` }));
 
-    return [...lessons, ...templates, ...glossary].slice(0, 12);
+    return [...lessons, ...tech, ...sql, ...templates, ...glossary].slice(0, 14);
   }, [searchQuery]);
 
   if (!sessionUserId || !user) {
@@ -366,13 +393,14 @@ export default function App() {
     );
   }
 
-  const navItems: { id: Tab; label: string; icon: React.ReactNode }[] = [
-    { id: 'dashboard', label: 'Dashboard', icon: <LayoutDashboard className="w-4 h-4" /> },
-    { id: 'curriculum', label: 'Curriculum', icon: <BookOpen className="w-4 h-4" /> },
-    { id: 'sql', label: 'SQL Lab', icon: <Database className="w-4 h-4" /> },
-    { id: 'quiz', label: 'Practice', icon: <Target className="w-4 h-4" /> },
-    { id: 'acumen', label: 'Acumen Lab', icon: <Briefcase className="w-4 h-4" /> },
-    { id: 'settings', label: 'Sync & Settings', icon: <Settings className="w-4 h-4" /> },
+  const navItems: { id: Tab; label: string; short: string; icon: React.ReactNode }[] = [
+    { id: 'dashboard', label: 'Dashboard', short: 'Home', icon: <LayoutDashboard className="w-4 h-4" /> },
+    { id: 'curriculum', label: 'Curriculum', short: 'Core', icon: <BookOpen className="w-4 h-4" /> },
+    { id: 'sql', label: 'SQL Lab', short: 'SQL', icon: <Database className="w-4 h-4" /> },
+    { id: 'tech', label: 'Tech Skills', short: 'Tech', icon: <Wrench className="w-4 h-4" /> },
+    { id: 'quiz', label: 'Practice', short: 'Quiz', icon: <Target className="w-4 h-4" /> },
+    { id: 'acumen', label: 'Acumen Lab', short: 'Lab', icon: <Briefcase className="w-4 h-4" /> },
+    { id: 'settings', label: 'Sync & Settings', short: 'Sync', icon: <Settings className="w-4 h-4" /> },
   ];
 
   return (
@@ -438,7 +466,7 @@ export default function App() {
             <div className="flex flex-wrap items-center gap-2">
               <span className={`inline-flex items-center gap-1.5 text-xs px-2.5 py-1 rounded-full font-medium ${isOnline ? 'bg-royal-soft text-royal' : 'bg-walnut-soft text-walnut'}`}>
                 {isOnline ? <Cloud className="w-3.5 h-3.5" /> : <CloudOff className="w-3.5 h-3.5" />}
-                {isOnline ? 'Online (v2.0)' : 'Offline Mode Active'}
+                {isOnline ? 'Online (v3.0)' : 'Offline Mode Active (v3.0)'}
               </span>
               <span className="inline-flex items-center gap-1 text-xs px-2.5 py-1 rounded-full bg-walnut-soft text-walnut font-medium">
                 <Flame className="w-3.5 h-3.5" /> {currentStreak}-Day Streak
@@ -492,23 +520,27 @@ export default function App() {
                 </div>
               </div>
               <div className="bg-surface border border-border rounded-2xl p-4">
-                <div className="text-xs text-muted">Core BA Syllabus</div>
+                <div className="text-xs text-muted">BA Core + Tech</div>
                 <div className="text-2xl font-bold mt-1 text-royal">
-                  {completedLessonsCount} / {BA_LESSONS.length}
+                  {coreDoneIds.size + techDoneIds.size} / {BA_LESSONS.length + TECH_MODULES.length}
                 </div>
-                <div className="w-full h-2 bg-elevated rounded-full mt-2 overflow-hidden">
-                  <div className="h-full bg-walnut rounded-full transition-all" style={{ width: `${syllabusPct}%` }} />
+                <div className="text-[11px] text-muted mt-2">
+                  Core: {coreDoneIds.size}/{BA_LESSONS.length} • Tech: {techDoneIds.size}/{TECH_MODULES.length}
                 </div>
               </div>
               <div className="bg-surface border border-border rounded-2xl p-4">
-                <div className="text-xs text-muted">Active Streak</div>
-                <div className="text-2xl font-bold mt-1 text-walnut">{currentStreak} Days</div>
-                <div className="text-[11px] text-muted mt-2">Saved in offline IndexedDB</div>
+                <div className="text-xs text-muted">SQL Lab Mastery</div>
+                <div className="text-2xl font-bold mt-1 text-walnut">
+                  {sqlSolvedCount} / {SQL_CHALLENGES.length}
+                </div>
+                <div className="text-[11px] text-muted mt-2">
+                  Submission accuracy: {sqlAccuracy}%
+                </div>
               </div>
               <div className="bg-surface border border-border rounded-2xl p-4">
-                <div className="text-xs text-muted">Bookmarks</div>
-                <div className="text-2xl font-bold mt-1">{bookmarks.length}</div>
-                <div className="text-[11px] text-muted mt-2">Lessons, Templates & Terms</div>
+                <div className="text-xs text-muted">Bookmarks & Streak</div>
+                <div className="text-2xl font-bold mt-1">{bookmarks.length} saved</div>
+                <div className="text-[11px] text-muted mt-2">{currentStreak}-day study streak</div>
               </div>
             </div>
 
@@ -516,22 +548,28 @@ export default function App() {
               <div className="bg-surface border border-border rounded-2xl p-5 flex flex-col justify-between gap-4">
                 <div className="space-y-1.5">
                   <span className="text-[11px] font-semibold uppercase tracking-wider text-royal">
-                    Recommended Next Lesson
+                    Recommended Next Step
                   </span>
-                  <h2 className="font-serif text-xl font-semibold">
-                    {nextRecommendedLesson.title}
-                  </h2>
+                  <h2 className="font-serif text-xl font-semibold">{nextRecommendedLesson.title}</h2>
                   <p className="text-xs text-muted">{nextRecommendedLesson.summary}</p>
                 </div>
-                <button
-                  onClick={() => {
-                    setCurriculumJump({ subTab: 'lessons', id: nextRecommendedLesson.id });
-                    setActiveTab('curriculum');
-                  }}
-                  className="w-full py-2.5 rounded-xl bg-royal text-white text-xs font-semibold hover:opacity-90"
-                >
-                  Continue Learning →
-                </button>
+                <div className="grid grid-cols-2 gap-2">
+                  <button
+                    onClick={() => {
+                      setCurriculumJump({ subTab: 'lessons', id: nextRecommendedLesson.id });
+                      setActiveTab('curriculum');
+                    }}
+                    className="py-2.5 rounded-xl bg-royal text-white text-xs font-semibold hover:opacity-90"
+                  >
+                    Open Lesson →
+                  </button>
+                  <button
+                    onClick={() => setActiveTab('sql')}
+                    className="py-2.5 rounded-xl border border-border bg-elevated text-xs font-semibold hover:border-royal"
+                  >
+                    Practice SQL →
+                  </button>
+                </div>
               </div>
 
               <div className="bg-surface border border-border rounded-2xl p-5 space-y-3">
@@ -540,18 +578,15 @@ export default function App() {
                     <Bookmark className="w-4 h-4 text-walnut" /> Saved Bookmarks
                   </h2>
                   <button
-                    onClick={() => {
-                      setCurriculumJump({ subTab: 'templates' });
-                      setActiveTab('curriculum');
-                    }}
+                    onClick={() => setActiveTab('tech')}
                     className="text-xs text-royal font-medium underline"
                   >
-                    Open Templates
+                    Tech Lab
                   </button>
                 </div>
                 {bookmarks.length === 0 ? (
                   <p className="text-xs text-muted">
-                    Bookmark any Lesson, BRD/FRD/SRS Template, or Glossary Term inside Curriculum to pin it here for quick revision.
+                    Bookmark any Lesson, Template, or Glossary term inside Curriculum to pin it here.
                   </p>
                 ) : (
                   <div className="space-y-2 max-h-36 overflow-y-auto">
@@ -625,16 +660,20 @@ export default function App() {
           />
         )}
 
-        {['sql', 'quiz', 'acumen'].includes(activeTab) && (
+        {activeTab === 'sql' && <SqlPlaygroundView userId={user.id!} />}
+
+        {activeTab === 'tech' && <TechSkillsView userId={user.id!} />}
+
+        {['quiz', 'acumen'].includes(activeTab) && (
           <div className="bg-surface border border-border rounded-2xl p-6 space-y-3">
             <div className="inline-flex items-center gap-2 text-xs px-3 py-1 rounded-full bg-royal-soft text-royal font-medium">
-              <CheckCircle2 className="w-3.5 h-3.5" /> Phase 2 Live • Ready for Phase 3
+              <CheckCircle2 className="w-3.5 h-3.5" /> Phase 3 Live • Ready for Phase 4
             </div>
             <h2 className="font-serif text-xl font-semibold">
-              {navItems.find((n) => n.id === activeTab)?.label} Module Coming in Phase 3–5
+              {navItems.find((n) => n.id === activeTab)?.label} Coming in Phase 4–5
             </h2>
             <p className="text-sm text-muted">
-              Phase 2 (Full BA Syllabus, Mermaid Diagrams, Personal Notes, BA Template Studio & Glossary) is now active inside the <strong>Curriculum</strong> tab! Say <strong>"Start Phase 3"</strong> when you're ready for the real SQLite SQL Playground & Tech Skills Lab.
+              Phase 3 (Real Offline SQLite SQL Lab + 8 Technical Skills Modules) is now active! Say <strong>"Start Phase 4"</strong> next to unlock the full Assessment Engine (MCQs with wrong-option explanations, Mock Exams, Spaced-Repetition Flashcards & Smart Weak-Area Revision).
             </p>
           </div>
         )}
@@ -700,28 +739,19 @@ export default function App() {
         )}
       </main>
 
-      <nav className="md:hidden fixed bottom-0 inset-x-0 bg-surface border-t border-border flex justify-around py-2 px-1 z-40">
-        {navItems.slice(0, 5).map((item) => (
+      <nav className="md:hidden fixed bottom-0 inset-x-0 bg-surface border-t border-border flex justify-around py-2 px-1 z-40 overflow-x-auto">
+        {navItems.map((item) => (
           <button
             key={item.id}
             onClick={() => setActiveTab(item.id)}
-            className={`flex flex-col items-center gap-0.5 text-[10px] py-1 px-2 rounded-lg ${
+            className={`flex flex-col items-center gap-0.5 text-[10px] py-1 px-2 rounded-lg shrink-0 ${
               activeTab === item.id ? 'text-royal font-semibold' : 'text-muted'
             }`}
           >
             {item.icon}
-            <span>{item.label.split(' ')[0]}</span>
+            <span>{item.short}</span>
           </button>
         ))}
-        <button
-          onClick={() => setActiveTab('settings')}
-          className={`flex flex-col items-center gap-0.5 text-[10px] py-1 px-2 rounded-lg ${
-            activeTab === 'settings' ? 'text-royal font-semibold' : 'text-muted'
-          }`}
-        >
-          <Settings className="w-4 h-4" />
-          <span>Sync</span>
-        </button>
       </nav>
 
       {searchOpen && (
@@ -735,7 +765,7 @@ export default function App() {
           >
             <input
               autoFocus
-              placeholder="Search lessons, BRD/FRD/SRS templates, glossary..."
+              placeholder="Search lessons, SQL challenges, Excel/Power BI/APIs, templates..."
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
               className="w-full px-3.5 py-2.5 rounded-xl bg-elevated border border-border text-sm focus:outline-none focus:border-royal"
@@ -743,16 +773,12 @@ export default function App() {
             <div className="space-y-1 max-h-64 overflow-y-auto">
               {searchResults.map((res) => (
                 <button
-                  key={`${res.type}-${res.id}`}
+                  key={`${res.targetTab}-${res.id}`}
                   onClick={() => {
-                    if (res.type === 'lesson') {
-                      setCurriculumJump({ subTab: 'lessons', id: res.id });
-                    } else if (res.type === 'template') {
-                      setCurriculumJump({ subTab: 'templates', id: res.id });
-                    } else {
-                      setCurriculumJump({ subTab: 'library' });
+                    if (res.targetTab === 'curriculum') {
+                      setCurriculumJump({ subTab: res.subTab, id: res.id });
                     }
-                    setActiveTab('curriculum');
+                    setActiveTab(res.targetTab);
                     setSearchOpen(false);
                   }}
                   className="w-full text-left px-3 py-2 rounded-lg hover:bg-elevated text-xs font-medium"
