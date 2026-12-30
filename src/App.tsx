@@ -10,10 +10,12 @@ import { pullSyncFromGitHubGist, pushSyncToGitHubGist } from './services/gistSyn
 import CurriculumView from './components/CurriculumView';
 import SqlPlaygroundView from './components/SqlPlaygroundView';
 import TechSkillsView from './components/TechSkillsView';
+import PracticeView from './components/PracticeView';
 import { BA_LESSONS } from './data/curriculum';
 import { BA_GLOSSARY, BA_TEMPLATES } from './data/templatesAndGlossary';
 import { SQL_CHALLENGES } from './data/sqlLabData';
 import { TECH_MODULES } from './data/techModules';
+import { FLASHCARDS, QUIZ_QUESTIONS } from './data/assessmentsData';
 
 type Tab = 'dashboard' | 'curriculum' | 'sql' | 'tech' | 'quiz' | 'acumen' | 'settings';
 
@@ -64,6 +66,16 @@ export default function App() {
 
   const sqlSubmissions = useLiveQuery(
     () => (user?.id ? db.sqlSubmissions.where({ userId: user.id }).toArray() : []),
+    [user?.id]
+  ) ?? [];
+
+  const quizAttempts = useLiveQuery(
+    () => (user?.id ? db.quizAttempts.where({ userId: user.id }).toArray() : []),
+    [user?.id]
+  ) ?? [];
+
+  const flashcardReviews = useLiveQuery(
+    () => (user?.id ? db.flashcards.where({ userId: user.id }).toArray() : []),
     [user?.id]
   ) ?? [];
 
@@ -239,9 +251,26 @@ export default function App() {
     lessonProgress.filter((p) => p.completed && p.moduleId === 'tech-skills').map((p) => p.lessonId)
   );
   const sqlSolvedCount = new Set(sqlSubmissions.filter((s) => s.passed).map((s) => s.challengeId)).size;
-  const sqlAccuracy = sqlSubmissions.length
-    ? Math.round((sqlSubmissions.filter((s) => s.passed).length / sqlSubmissions.length) * 100)
+  const quizAccuracy = quizAttempts.length
+    ? Math.round((quizAttempts.filter((a) => a.isCorrect).length / quizAttempts.length) * 100)
     : 0;
+
+  const dueFlashcardsCount = useMemo(() => {
+    const revMap = new Map(flashcardReviews.map((r) => [r.cardId, r]));
+    return FLASHCARDS.filter((c) => {
+      const r = revMap.get(c.id);
+      return !r || r.nextReviewDate <= todayStr;
+    }).length;
+  }, [flashcardReviews, todayStr]);
+
+  // Overall Job-Readiness Score (weighted across Core 35%, Tech 25%, SQL 25%, Quiz Accuracy 15%)
+  const jobReadinessScore = useMemo(() => {
+    const corePct = (coreDoneIds.size / BA_LESSONS.length) * 35;
+    const techPct = (techDoneIds.size / TECH_MODULES.length) * 25;
+    const sqlPct = (sqlSolvedCount / SQL_CHALLENGES.length) * 25;
+    const quizPct = (quizAccuracy / 100) * 15;
+    return Math.round(corePct + techPct + sqlPct + quizPct);
+  }, [coreDoneIds.size, techDoneIds.size, sqlSolvedCount, quizAccuracy]);
 
   const nextRecommendedLesson = useMemo(
     () => BA_LESSONS.find((l) => !coreDoneIds.has(l.id)) ?? BA_LESSONS[0],
@@ -293,6 +322,10 @@ export default function App() {
       (c) => !q || c.title.toLowerCase().includes(q) || c.topic.toLowerCase().includes(q)
     ).map((c) => ({ targetTab: 'sql' as Tab, subTab: 'lessons' as const, id: c.id, label: `SQL: ${c.title}` }));
 
+    const quiz = QUIZ_QUESTIONS.filter(
+      (x) => !q || x.topicName.toLowerCase().includes(q) || x.question.toLowerCase().includes(q)
+    ).map((x) => ({ targetTab: 'quiz' as Tab, subTab: 'lessons' as const, id: x.id, label: `Practice (${x.topicName}): ${x.question}` }));
+
     const templates = BA_TEMPLATES.filter(
       (t) => !q || t.title.toLowerCase().includes(q) || t.code.toLowerCase().includes(q)
     ).map((t) => ({ targetTab: 'curriculum' as Tab, subTab: 'templates' as const, id: t.id, label: `Template (${t.code}): ${t.title}` }));
@@ -301,7 +334,7 @@ export default function App() {
       (g) => !q || g.term.toLowerCase().includes(q)
     ).map((g) => ({ targetTab: 'curriculum' as Tab, subTab: 'library' as const, id: g.id, label: `Glossary: ${g.term}` }));
 
-    return [...lessons, ...tech, ...sql, ...templates, ...glossary].slice(0, 14);
+    return [...lessons, ...tech, ...sql, ...quiz, ...templates, ...glossary].slice(0, 14);
   }, [searchQuery]);
 
   if (!sessionUserId || !user) {
@@ -398,7 +431,7 @@ export default function App() {
     { id: 'curriculum', label: 'Curriculum', short: 'Core', icon: <BookOpen className="w-4 h-4" /> },
     { id: 'sql', label: 'SQL Lab', short: 'SQL', icon: <Database className="w-4 h-4" /> },
     { id: 'tech', label: 'Tech Skills', short: 'Tech', icon: <Wrench className="w-4 h-4" /> },
-    { id: 'quiz', label: 'Practice', short: 'Quiz', icon: <Target className="w-4 h-4" /> },
+    { id: 'quiz', label: 'Practice & Mock', short: 'Quiz', icon: <Target className="w-4 h-4" /> },
     { id: 'acumen', label: 'Acumen Lab', short: 'Lab', icon: <Briefcase className="w-4 h-4" /> },
     { id: 'settings', label: 'Sync & Settings', short: 'Sync', icon: <Settings className="w-4 h-4" /> },
   ];
@@ -466,7 +499,7 @@ export default function App() {
             <div className="flex flex-wrap items-center gap-2">
               <span className={`inline-flex items-center gap-1.5 text-xs px-2.5 py-1 rounded-full font-medium ${isOnline ? 'bg-royal-soft text-royal' : 'bg-walnut-soft text-walnut'}`}>
                 {isOnline ? <Cloud className="w-3.5 h-3.5" /> : <CloudOff className="w-3.5 h-3.5" />}
-                {isOnline ? 'Online (v3.0)' : 'Offline Mode Active (v3.0)'}
+                {isOnline ? 'Online (v4.0)' : 'Offline Mode Active (v4.0)'}
               </span>
               <span className="inline-flex items-center gap-1 text-xs px-2.5 py-1 rounded-full bg-walnut-soft text-walnut font-medium">
                 <Flame className="w-3.5 h-3.5" /> {currentStreak}-Day Streak
@@ -508,39 +541,40 @@ export default function App() {
           <div className="space-y-6">
             <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
               <div className="bg-surface border border-border rounded-2xl p-4">
+                <div className="text-xs text-muted">Job-Readiness Score</div>
+                <div className="text-2xl font-bold mt-1 text-royal">{jobReadinessScore}%</div>
+                <div className="w-full h-2 bg-elevated rounded-full mt-2 overflow-hidden">
+                  <div className="h-full bg-royal rounded-full transition-all" style={{ width: `${jobReadinessScore}%` }} />
+                </div>
+                <div className="text-[11px] text-muted mt-1.5">
+                  Core {coreDoneIds.size}/{BA_LESSONS.length} • Tech {techDoneIds.size}/{TECH_MODULES.length}
+                </div>
+              </div>
+              <div className="bg-surface border border-border rounded-2xl p-4">
                 <div className="text-xs text-muted">Daily Goal</div>
                 <div className="text-2xl font-bold mt-1 text-royal">
                   {todayMinutes} / {user.dailyGoalMinutes}m
                 </div>
                 <div className="w-full h-2 bg-elevated rounded-full mt-2 overflow-hidden">
                   <div
-                    className="h-full bg-royal rounded-full transition-all"
+                    className="h-full bg-walnut rounded-full transition-all"
                     style={{ width: `${Math.min(100, (todayMinutes / user.dailyGoalMinutes) * 100)}%` }}
                   />
                 </div>
               </div>
               <div className="bg-surface border border-border rounded-2xl p-4">
-                <div className="text-xs text-muted">BA Core + Tech</div>
-                <div className="text-2xl font-bold mt-1 text-royal">
-                  {coreDoneIds.size + techDoneIds.size} / {BA_LESSONS.length + TECH_MODULES.length}
-                </div>
+                <div className="text-xs text-muted">SQL & Quiz Accuracy</div>
+                <div className="text-2xl font-bold mt-1 text-walnut">{quizAccuracy}%</div>
                 <div className="text-[11px] text-muted mt-2">
-                  Core: {coreDoneIds.size}/{BA_LESSONS.length} • Tech: {techDoneIds.size}/{TECH_MODULES.length}
+                  SQL Solved: {sqlSolvedCount}/{SQL_CHALLENGES.length}
                 </div>
               </div>
               <div className="bg-surface border border-border rounded-2xl p-4">
-                <div className="text-xs text-muted">SQL Lab Mastery</div>
-                <div className="text-2xl font-bold mt-1 text-walnut">
-                  {sqlSolvedCount} / {SQL_CHALLENGES.length}
-                </div>
+                <div className="text-xs text-muted">Revision & Bookmarks</div>
+                <div className="text-2xl font-bold mt-1">{dueFlashcardsCount} due</div>
                 <div className="text-[11px] text-muted mt-2">
-                  Submission accuracy: {sqlAccuracy}%
+                  {bookmarks.length} saved bookmarks
                 </div>
-              </div>
-              <div className="bg-surface border border-border rounded-2xl p-4">
-                <div className="text-xs text-muted">Bookmarks & Streak</div>
-                <div className="text-2xl font-bold mt-1">{bookmarks.length} saved</div>
-                <div className="text-[11px] text-muted mt-2">{currentStreak}-day study streak</div>
               </div>
             </div>
 
@@ -564,10 +598,10 @@ export default function App() {
                     Open Lesson →
                   </button>
                   <button
-                    onClick={() => setActiveTab('sql')}
+                    onClick={() => setActiveTab('quiz')}
                     className="py-2.5 rounded-xl border border-border bg-elevated text-xs font-semibold hover:border-royal"
                   >
-                    Practice SQL →
+                    Practice Quiz →
                   </button>
                 </div>
               </div>
@@ -578,10 +612,10 @@ export default function App() {
                     <Bookmark className="w-4 h-4 text-walnut" /> Saved Bookmarks
                   </h2>
                   <button
-                    onClick={() => setActiveTab('tech')}
+                    onClick={() => setActiveTab('sql')}
                     className="text-xs text-royal font-medium underline"
                   >
-                    Tech Lab
+                    SQL Lab
                   </button>
                 </div>
                 {bookmarks.length === 0 ? (
@@ -664,16 +698,18 @@ export default function App() {
 
         {activeTab === 'tech' && <TechSkillsView userId={user.id!} />}
 
-        {['quiz', 'acumen'].includes(activeTab) && (
+        {activeTab === 'quiz' && <PracticeView userId={user.id!} />}
+
+        {activeTab === 'acumen' && (
           <div className="bg-surface border border-border rounded-2xl p-6 space-y-3">
             <div className="inline-flex items-center gap-2 text-xs px-3 py-1 rounded-full bg-royal-soft text-royal font-medium">
-              <CheckCircle2 className="w-3.5 h-3.5" /> Phase 3 Live • Ready for Phase 4
+              <CheckCircle2 className="w-3.5 h-3.5" /> Phase 4 Live • Final Phase 5 Next
             </div>
             <h2 className="font-serif text-xl font-semibold">
-              {navItems.find((n) => n.id === activeTab)?.label} Coming in Phase 4–5
+              Business Acumen Lab & Online AI Tutor Coming in Phase 5
             </h2>
             <p className="text-sm text-muted">
-              Phase 3 (Real Offline SQLite SQL Lab + 8 Technical Skills Modules) is now active! Say <strong>"Start Phase 4"</strong> next to unlock the full Assessment Engine (MCQs with wrong-option explanations, Mock Exams, Spaced-Repetition Flashcards & Smart Weak-Area Revision).
+              Phase 4 (Assessments, Mock Exam, SM-2 Flashcards, Weak-Area Revision & Interview Prep) is now active! Say <strong>"Start Phase 5"</strong> to finish the university with the full Business Acumen Lab (Unit Economics, Financial Statements, Pricing, Strategy Cases) + Online AI Tutor!
             </p>
           </div>
         )}
@@ -765,7 +801,7 @@ export default function App() {
           >
             <input
               autoFocus
-              placeholder="Search lessons, SQL challenges, Excel/Power BI/APIs, templates..."
+              placeholder="Search lessons, SQL, practice questions, templates..."
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
               className="w-full px-3.5 py-2.5 rounded-xl bg-elevated border border-border text-sm focus:outline-none focus:border-royal"
